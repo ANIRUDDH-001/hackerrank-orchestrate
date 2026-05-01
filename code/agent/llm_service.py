@@ -75,8 +75,8 @@ def _get_groq_client():
             "Set SENTINEL_LLM_PROVIDER=offline to use deterministic fallback."
         )
 
-    logger.debug("Creating new Groq client instance")
-    client = Groq(api_key=api_key)
+    logger.debug("Creating new Groq client instance with max_retries=0")
+    client = Groq(api_key=api_key, max_retries=0)
     _client_cache["groq"] = client
     return client
 
@@ -153,39 +153,67 @@ def _extract_json_response(raw_text: str) -> dict[str, Any]:
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+FALLBACK_MODELS = [
+    "openai/gpt-oss-120b",
+    "llama-3.3-70b-versatile",
+    "qwen/qwen3-32b",
+]
+
+
 def _call_groq(config: LLMCallConfig) -> LLMResponse:
-    """Execute LLM call against Groq API."""
+    """Execute LLM call against Groq API with automatic fallback."""
     client = _get_groq_client()
-    model = config.model or "llama-3.3-70b-versatile"
+    
+    models_to_try = []
+    if config.model and config.model not in FALLBACK_MODELS:
+        models_to_try.append(config.model)
+    
+    for m in FALLBACK_MODELS:
+        if m not in models_to_try:
+            models_to_try.append(m)
 
-    logger.debug(
-        "Calling Groq: model=%s, max_tokens=%d, temperature=%.1f",
-        model,
-        config.max_tokens,
-        config.temperature,
-    )
+    last_exc = None
+    
+    for model in models_to_try:
+        try:
+            logger.debug(
+                "Calling Groq: model=%s, max_tokens=%d, temperature=%.1f",
+                model,
+                config.max_tokens,
+                config.temperature,
+            )
 
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": config.system_prompt},
-            {"role": "user", "content": config.user_message},
-        ],
-        max_tokens=config.max_tokens,
-        temperature=config.temperature,
-    )
+            response = client.chat.completions.create(
+                model=model,
+                messages=[
+                    {"role": "system", "content": config.system_prompt},
+                    {"role": "user", "content": config.user_message},
+                ],
+                max_tokens=config.max_tokens,
+                temperature=config.temperature,
+            )
 
-    # Extract text from Groq response
-    text = response.choices[0].message.content
-    stop_reason = response.choices[0].finish_reason
+            # Extract text from Groq response
+            text = response.choices[0].message.content
+            stop_reason = response.choices[0].finish_reason
 
-    return LLMResponse(
-        text=text,
-        raw_response=response,
-        model=response.model,
-        provider="groq",
-        stop_reason=stop_reason,
-    )
+            return LLMResponse(
+                text=text,
+                raw_response=response,
+                model=response.model,
+                provider="groq",
+                stop_reason=stop_reason,
+            )
+        except Exception as exc:
+            # We must catch API errors (RateLimitError, APIError, etc.)
+            logger.warning("Groq API call failed with model %s: %s", model, exc)
+            last_exc = exc
+
+    # If we exhaust all models, raise the last exception
+    # so the caller can fall back to offline mode.
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("No models available to try")
 
 
 # ──────────────────────────────────────────────────────────────────────────────

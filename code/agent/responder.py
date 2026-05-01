@@ -105,12 +105,19 @@ Generate your response JSON now."""
 
 def _result_from_raw_text(raw_text: str, classification, retrieval) -> ResponderResult:
     """Parse LLM responder output into a normalized result."""
+    import re
+    raw_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
+    
     if raw_text.startswith("```"):
         raw_text = raw_text.split("```")[1]
-        if raw_text.startswith("json"):
+        if raw_text.startswith("json\n"):
+            raw_text = raw_text[5:]
+        elif raw_text.startswith("json"):
             raw_text = raw_text[4:]
-        elif raw_text.endswith("```"):
-            raw_text = raw_text[:-3].strip()
+        if raw_text.endswith("```"):
+            raw_text = raw_text[:-3]
+    
+    raw_text = raw_text.strip()
 
     try:
         data = json.loads(raw_text)

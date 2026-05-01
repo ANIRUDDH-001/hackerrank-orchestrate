@@ -72,8 +72,8 @@ def _get_groq_client() -> Groq:
             "Set SENTINEL_LLM_PROVIDER=offline to use deterministic fallback."
         )
 
-    logger.info("Using Groq API")
-    return Groq(api_key=api_key)
+    logger.info("Using Groq API with max_retries=0")
+    return Groq(api_key=api_key, max_retries=0)
 
 
 def get_model_name() -> str:
@@ -85,5 +85,5 @@ def get_model_name() -> str:
         return env_model
 
     if provider == "groq":
-        return "llama-3.3-70b-versatile"
+        return "openai/gpt-oss-120b"
     return "offline-deterministic"

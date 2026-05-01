@@ -263,10 +263,17 @@ def build_minimal_classification(
 
 def _classification_from_raw_text(raw_text: str, company: str, issue: str) -> ClassificationResult:
     """Parse and normalize live classifier output."""
+    import re
+    raw_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
+    
     if raw_text.startswith("```"):
         raw_text = raw_text.split("```")[1]
-        if raw_text.startswith("json"):
+        if raw_text.startswith("json\n"):
+            raw_text = raw_text[5:]
+        elif raw_text.startswith("json"):
             raw_text = raw_text[4:]
+        
+    raw_text = raw_text.strip()
 
     try:
         data: dict = json.loads(raw_text)
