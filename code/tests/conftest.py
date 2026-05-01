@@ -29,8 +29,8 @@ def _dummy_api_key(monkeypatch):
     other tests the dummy value lets the key-presence check pass while
     the Anthropic client itself is fully mocked.
     """
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-dummy-key-for-mocking")
+    if not os.environ.get("GROQ_API_KEY"):
+        monkeypatch.setenv("GROQ_API_KEY", "gsk_test_dummy_key_for_mocking")
     if not os.environ.get("AWS_ACCESS_KEY_ID"):
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-dummy-aws-key")
     if not os.environ.get("AWS_SECRET_ACCESS_KEY"):

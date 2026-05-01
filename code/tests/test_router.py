@@ -140,7 +140,13 @@ class TestSoftEscalationRules:
 
     def test_low_retrieval_score_escalates(self):
         clf = make_classification(domain="hackerrank", confidence=0.9)
-        result = route_ticket(clf, "some query", retrieval_top_score=0.05, retrieval_threshold=0.1)
+        result = route_ticket(
+            clf,
+            "some query",
+            retrieval_top_score=0.05,
+            retrieval_threshold=0.1,
+            retrieval_attempted=True,
+        )
         assert result.decision == ESCALATE
 
     def test_good_retrieval_score_replies(self):

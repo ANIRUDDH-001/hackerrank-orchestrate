@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
+
+from agent.llm_service import LLMCallConfig, execute_llm_call
 
 logger = logging.getLogger(__name__)
 
 RESPONDER_SYSTEM_PROMPT = """
 You are a support agent generating responses for a multi-domain support triage system.
 
-CRITICAL RULES — VIOLATING THESE WILL CAUSE THE RESPONSE TO BE REJECTED:
+CRITICAL RULES - VIOLATING THESE WILL CAUSE THE RESPONSE TO BE REJECTED:
 1. You may ONLY use information from the SUPPORT DOCUMENTATION provided below.
 2. Do NOT use your own knowledge about the products. Only use what's in the docs.
 3. Do NOT fabricate policies, phone numbers, steps, prices, or any details not in the docs.
@@ -20,11 +23,11 @@ CRITICAL RULES — VIOLATING THESE WILL CAUSE THE RESPONSE TO BE REJECTED:
 RESPONSE FORMAT:
 - Be concise, professional, and helpful
 - If the answer has steps, use a numbered list
-- Start with a direct answer, not "Thank you for contacting us" or other filler
+- Start with a direct answer, not filler
 - Do not repeat the user's question back to them
 - Maximum 200 words
 
-OUTPUT FORMAT — respond with a JSON object containing EXACTLY these fields:
+OUTPUT FORMAT - respond with a JSON object containing EXACTLY these fields:
 {
   "response": "<user-facing answer, plain text, no markdown>",
   "product_area": "<most specific support area from the docs, e.g. 'screen/test-settings' or 'billing'>",
@@ -35,59 +38,42 @@ OUTPUT FORMAT — respond with a JSON object containing EXACTLY these fields:
 Return ONLY valid JSON. No preamble, no explanation outside the JSON.
 """.strip()
 
+
 @dataclass
 class ResponderResult:
-    """Output of the responder. Used to populate output.csv fields."""
-    response: str           # User-facing answer (goes into response column)
-    product_area: str       # Support area (goes into product_area column)
-    justification: str      # Routing rationale (goes into justification column)
-    confidence: float       # 0-1 confidence score
-    source_doc: str         # The primary source document filename (for audit)
+    response: str
+    product_area: str
+    justification: str
+    confidence: float
+    source_doc: str
+
 
 def generate_response(
-    classification,           # ClassificationResult
-    retrieval,                # RetrievalResult
+    classification,
+    retrieval,
     issue: str,
     *,
     model: str | None = None,
     max_tokens: int = 1024,
     temperature: float = 0.0,
 ) -> ResponderResult:
-    """
-    Generate a grounded response from retrieved corpus chunks.
-
-    Makes exactly one LLM call. The LLM is constrained to use ONLY the
-    provided corpus excerpts — parametric knowledge is explicitly forbidden.
-
-    Args:
-        classification: Output from classifier (domain, language, etc.)
-        retrieval: Output from retriever (chunks + scores)
-        issue: Original issue text
-        model: Override model name (default from env)
-        max_tokens: Max response tokens
-        temperature: Sampling temp (default 0 for determinism)
-
-    Returns:
-        ResponderResult with response, product_area, justification, confidence
-    """
-    from agent.llm_client import get_llm_client, get_model_name
+    """Generate a grounded response from retrieved corpus chunks."""
+    from agent.llm_client import get_model_name, resolve_provider_mode, should_use_live_llm
     from agent.retriever import format_context_for_llm
 
-    model = model or get_model_name()
-    client = get_llm_client()
+    provider_mode = resolve_provider_mode()
+    if should_use_live_llm():
+        model = model or get_model_name()
+        context = format_context_for_llm(retrieval, max_chunks=3)
 
-    # Format retrieved docs as context
-    context = format_context_for_llm(retrieval, max_chunks=3)
+        language_instruction = ""
+        if classification.language != "en":
+            language_instruction = (
+                f"\n\nIMPORTANT: The user's ticket is in {classification.detected_language_name}. "
+                f"Your response field MUST be written in {classification.detected_language_name}."
+            )
 
-    # Include language instruction if non-English
-    language_instruction = ""
-    if classification.language != "en":
-        language_instruction = (
-            f"\n\nIMPORTANT: The user's ticket is in {classification.detected_language_name}. "
-            f"Your response field MUST be written in {classification.detected_language_name}."
-        )
-
-    user_message = f"""SUPPORT DOCUMENTATION (use ONLY this to answer):
+        user_message = f"""SUPPORT DOCUMENTATION (use ONLY this to answer):
 {context}
 
 USER'S TICKET:
@@ -98,49 +84,126 @@ Detected language: {classification.detected_language_name}{language_instruction}
 
 Generate your response JSON now."""
 
-    response = client.messages.create(
-        model=model,
-        max_tokens=max_tokens,
-        temperature=temperature,
-        system=RESPONDER_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user_message}],
-    )
+        try:
+            config = LLMCallConfig(
+                system_prompt=RESPONDER_SYSTEM_PROMPT,
+                user_message=user_message,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+            response = execute_llm_call(config)
+            raw_text = response.text.strip()
+            return _result_from_raw_text(raw_text, classification, retrieval)
+        except Exception as exc:  # noqa: BLE001
+            if provider_mode != "groq":
+                raise
+            logger.warning("Falling back to offline response generation after live failure: %s", exc)
 
-    raw_text = response.content[0].text.strip()
+    return _generate_response_offline(classification, retrieval, issue)
 
-    # Parse JSON (handle potential code fence wrapping)
+
+def _result_from_raw_text(raw_text: str, classification, retrieval) -> ResponderResult:
+    """Parse LLM responder output into a normalized result."""
     if raw_text.startswith("```"):
         raw_text = raw_text.split("```")[1]
         if raw_text.startswith("json"):
             raw_text = raw_text[4:]
         elif raw_text.endswith("```"):
-            raw_text = raw_text[:-3].strip() # in case there is trailing backticks if it was completely wrapped
+            raw_text = raw_text[:-3].strip()
 
     try:
         data = json.loads(raw_text)
     except json.JSONDecodeError:
-        logger.warning(f"Responder returned non-JSON: {raw_text[:200]}")
-        # Graceful fallback — use the raw text as the response
-        return ResponderResult(
-            response=raw_text[:500] if raw_text else "Unable to generate response.",
-            product_area=classification.product_area_hint or classification.domain,
-            justification="Response generated from corpus but JSON parsing failed.",
-            confidence=0.3,
-            source_doc="",
-        )
+        logger.warning("Responder returned non-JSON: %.200s", raw_text)
+        return _generate_response_offline(classification, retrieval, raw_text)
 
-    # Extract source doc from top retrieval result
-    source_doc = ""
-    if retrieval.results:
-        source_doc = retrieval.results[0].chunk.doc_id
-
+    source_doc = retrieval.results[0].chunk.doc_id if retrieval.results else ""
     confidence = float(data.get("confidence", 0.5))
     confidence = max(0.0, min(1.0, confidence))
+    product_area = str(data.get("product_area", "")).strip()
+    if not product_area and retrieval.results:
+        product_area = retrieval.results[0].chunk.product_area
 
     return ResponderResult(
-        response=data.get("response", ""),
-        product_area=data.get("product_area", classification.product_area_hint),
-        justification=data.get("justification", ""),
+        response=str(data.get("response", "")).strip(),
+        product_area=product_area,
+        justification=str(data.get("justification", "")).strip(),
         confidence=confidence,
         source_doc=source_doc,
     )
+
+
+def _generate_response_offline(classification, retrieval, issue: str) -> ResponderResult:
+    """Deterministic grounded response generator used in offline mode."""
+    if not retrieval.results:
+        return ResponderResult(
+            response=(
+                "I wasn't able to find specific information about this in our support "
+                "documentation. A human agent will follow up."
+            ),
+            product_area=classification.product_area_hint or classification.domain,
+            justification="Offline fallback found no relevant support documentation.",
+            confidence=0.0,
+            source_doc="",
+        )
+
+    top_result = retrieval.results[0]
+    source_doc = top_result.chunk.doc_id
+    evidence_sentences = _select_relevant_sentences(
+        issue=issue,
+        chunk_text=top_result.chunk.text,
+        language=classification.language,
+    )
+    response = " ".join(evidence_sentences).strip()
+    if not response:
+        response = (
+            "I wasn't able to find specific information about this in our support "
+            "documentation. A human agent will follow up."
+        )
+
+    return ResponderResult(
+        response=response,
+        product_area=top_result.chunk.product_area or classification.product_area_hint,
+        justification=(
+            f"Offline fallback used {source_doc} as the strongest retrieved support document."
+        ),
+        confidence=min(0.75, max(0.25, retrieval.top_score / 10)),
+        source_doc=source_doc,
+    )
+
+
+def _select_relevant_sentences(issue: str, chunk_text: str, language: str) -> list[str]:
+    issue_tokens = {
+        token
+        for token in re.findall(r"[a-zA-Z0-9']+", issue.lower())
+        if len(token) > 2
+    }
+    sentences = [
+        segment.strip(" -")
+        for segment in re.split(r"(?:\n+|(?<=[.!?])\s+)", chunk_text)
+        if segment.strip()
+    ]
+    ranked: list[tuple[int, str]] = []
+    for sentence in sentences:
+        sentence_tokens = set(re.findall(r"[a-zA-Z0-9']+", sentence.lower()))
+        overlap = len(issue_tokens & sentence_tokens)
+        ranked.append((overlap, sentence))
+
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    selected = [sentence for overlap, sentence in ranked[:3] if overlap > 0]
+    if not selected:
+        return []
+
+    combined: list[str] = []
+    word_budget = 80 if language == "en" else 100
+    total_words = 0
+    for sentence in selected:
+        words = sentence.split()
+        if not words:
+            continue
+        combined.append(sentence)
+        total_words += len(words)
+        if total_words >= word_budget:
+            break
+    return combined

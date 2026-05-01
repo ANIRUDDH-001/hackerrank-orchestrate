@@ -2,83 +2,88 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Union
+from typing import Literal
 
-import anthropic
+from groq import Groq
 
 logger = logging.getLogger(__name__)
 
-LLMProvider = Union[anthropic.Anthropic, "anthropic.AnthropicBedrock"]
+ProviderMode = Literal["groq", "offline"]
 
 
-def get_llm_client() -> LLMProvider:
+def resolve_provider_mode() -> ProviderMode:
+    """Resolve the requested provider mode.
+
+    Modes:
+    - groq: use Groq API (default)
+    - offline: disable live LLM usage
     """
-    Return the configured Anthropic client based on SENTINEL_LLM_PROVIDER.
+    provider = os.environ.get("SENTINEL_LLM_PROVIDER", "groq").lower().strip()
+    if provider not in {"groq", "offline"}:
+        raise ValueError(
+            "Unknown SENTINEL_LLM_PROVIDER: "
+            f"'{provider}'. Valid values: 'groq', 'offline'"
+        )
+    return provider  # type: ignore[return-value]
 
-    Supported providers:
-    - anthropic (default): direct Anthropic API
-    - bedrock: AWS Bedrock via anthropic[bedrock]
-    """
-    provider = os.environ.get("SENTINEL_LLM_PROVIDER", "anthropic").lower().strip()
 
-    if provider == "bedrock":
-        return _get_bedrock_client()
-    if provider == "anthropic":
-        return _get_anthropic_client()
+def is_live_llm_available(provider: ProviderMode | None = None) -> bool:
+    """Return whether the requested mode has live credentials available."""
+    provider = provider or resolve_provider_mode()
+    if provider == "offline":
+        return False
+    if provider == "groq":
+        return bool(os.environ.get("GROQ_API_KEY"))
+    return False
+
+
+def should_use_live_llm() -> bool:
+    """Return True when the configured mode should make live model calls."""
+    provider = resolve_provider_mode()
+    if provider == "offline":
+        return False
+    if provider == "groq":
+        return is_live_llm_available(provider)
+    return False
+
+
+def get_llm_client() -> Groq:
+    """Return a configured Groq client."""
+    provider = resolve_provider_mode()
+
+    if provider == "offline":
+        raise ValueError("Live LLM client requested while SENTINEL_LLM_PROVIDER=offline.")
+
+    if provider == "groq":
+        return _get_groq_client()
 
     raise ValueError(
-        f"Unknown SENTINEL_LLM_PROVIDER: '{provider}'. Valid values: 'anthropic', 'bedrock'"
+        "No live LLM credentials available. "
+        "Set GROQ_API_KEY environment variable or use SENTINEL_LLM_PROVIDER=offline."
     )
 
 
-def _get_anthropic_client() -> anthropic.Anthropic:
-    """Build a direct Anthropic API client."""
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
+def _get_groq_client() -> Groq:
+    """Build a Groq API client."""
+    api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
         raise ValueError(
-            "ANTHROPIC_API_KEY environment variable not set. "
-            "Set SENTINEL_LLM_PROVIDER=bedrock to use AWS Bedrock instead."
+            "GROQ_API_KEY environment variable not set. "
+            "Set SENTINEL_LLM_PROVIDER=offline to use deterministic fallback."
         )
 
-    logger.info("Using Anthropic direct API")
-    return anthropic.Anthropic(api_key=api_key)
-
-
-def _get_bedrock_client() -> anthropic.AnthropicBedrock:
-    """Build an AWS Bedrock client for Claude models."""
-    try:
-        from anthropic import AnthropicBedrock
-    except ImportError as exc:
-        raise ImportError(
-            "anthropic[bedrock] extra not installed. Run: pip install -r code/requirements.txt"
-        ) from exc
-
-    region = os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
-    aws_key = os.environ.get("AWS_ACCESS_KEY_ID")
-    aws_secret = os.environ.get("AWS_SECRET_ACCESS_KEY")
-
-    if not aws_key or not aws_secret:
-        raise ValueError("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set for Bedrock.")
-
-    logger.info("Using AWS Bedrock (region: %s)", region)
-    return AnthropicBedrock(
-        aws_access_key=aws_key,
-        aws_secret_key=aws_secret,
-        aws_region=region,
-    )
+    logger.info("Using Groq API")
+    return Groq(api_key=api_key)
 
 
 def get_model_name() -> str:
-    """
-    Return the model name based on SENTINEL_MODEL or provider-specific defaults.
-    """
-    provider = os.environ.get("SENTINEL_LLM_PROVIDER", "anthropic").lower().strip()
+    """Return the model name based on SENTINEL_MODEL or provider-specific defaults."""
+    provider = resolve_provider_mode()
     env_model = os.environ.get("SENTINEL_MODEL", "").strip()
 
     if env_model:
         return env_model
 
-    if provider == "bedrock":
-        return "anthropic.claude-3-5-haiku-20241022-v1:0"
-
-    return "claude-haiku-4-5-20251001"
+    if provider == "groq":
+        return "llama-3.3-70b-versatile"
+    return "offline-deterministic"

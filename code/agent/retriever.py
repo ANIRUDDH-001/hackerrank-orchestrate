@@ -49,7 +49,7 @@ def retrieve(
     Returns:
         RetrievalResult with results, top_score, domain_used, fallback_used, query_used
     """
-    query = classification.search_query.strip()
+    query = classification.search_query.strip() or classification.product_area_hint.strip() or "general support"
     domain = classification.domain if classification.domain != "unknown" else None
 
     # ── Step 1: Domain-filtered search ───────────────────────────────────────
@@ -111,6 +111,8 @@ def format_context_for_llm(retrieval: RetrievalResult, max_chunks: int = 3) -> s
         parts.append(
             f"--- SOURCE {i}: {chunk.source_ref} ---\n"
             f"Document: {chunk.doc_id}\n"
+            f"Product area: {chunk.product_area}\n"
+            f"Score: {result.score:.3f}\n"
             f"{chunk.text}\n"
         )
 

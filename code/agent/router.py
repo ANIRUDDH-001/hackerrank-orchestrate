@@ -115,6 +115,8 @@ OUTAGE_PATTERNS: list[str] = [
     "site down",
     "platform is down",
     "platform down",
+    "none of the submissions",
+    "across any challenges",
     "none of the pages",
     "completely down",
     "not loading at all",
@@ -170,6 +172,7 @@ def route_ticket(
     issue_text: str,
     retrieval_top_score: float = 0.0,
     retrieval_threshold: float = 0.1,
+    retrieval_attempted: bool = False,
 ) -> RouterResult:
     flags = set(classification.risk_flags)
     domain = classification.domain
@@ -286,7 +289,7 @@ def route_ticket(
         )
 
     # ── RULE 11: Retrieval quality check (only if retrieval has been attempted) ─
-    if retrieval_top_score > 0 and retrieval_top_score < retrieval_threshold:
+    if retrieval_attempted and retrieval_top_score < retrieval_threshold:
         logger.info(f"ESCALATE: retrieval score {retrieval_top_score:.3f} < threshold {retrieval_threshold:.3f}")
         return RouterResult(
             decision=ESCALATE,

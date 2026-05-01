@@ -8,16 +8,20 @@ from agent.classifier import ClassificationResult, classify_ticket
 from agent.responder import ResponderResult, generate_response
 from agent.retriever import RetrievalResult, retrieve
 from agent.router import ESCALATE, REPLY, RouterResult, route_ticket
+from agent.validator import validate_grounded_response
 from corpus.index import CorpusIndex
 
 logger = logging.getLogger(__name__)
 
 RETRIEVAL_THRESHOLD = float(os.environ.get("SENTINEL_RETRIEVAL_THRESHOLD", "0.1"))
+RESPONSE_VALIDATION_THRESHOLD = float(
+    os.environ.get("SENTINEL_RESPONSE_VALIDATION_THRESHOLD", str(RETRIEVAL_THRESHOLD))
+)
 
 
 @dataclass
 class TicketInput:
-    """One row from support_tickets.csv"""
+    """One row from support_issues/support_issues.csv."""
 
     issue: str
     subject: str
@@ -26,58 +30,50 @@ class TicketInput:
 
 @dataclass
 class TicketOutput:
-    """One row to write to output.csv"""
+    """One row written to support_issues/output.csv."""
 
     issue: str
     subject: str
     company: str
     response: str
     product_area: str
-    status: str  # "replied" or "escalated"
-    request_type: str  # "product_issue" | "feature_request" | "bug" | "invalid"
+    status: str
+    request_type: str
     justification: str
 
 
 def process_ticket(ticket: TicketInput, index: CorpusIndex) -> TicketOutput:
     logger.info(
-        f"Processing ticket: company={ticket.company!r}, issue_preview={ticket.issue[:60]!r}"
+        "Processing ticket: company=%r issue_preview=%r",
+        ticket.company,
+        ticket.issue[:60],
     )
 
-    # ── Stage 1: Classify ────────────────────────────────────────────────────
     try:
         classification: ClassificationResult = classify_ticket(
             issue=ticket.issue,
             subject=ticket.subject,
             company=ticket.company,
         )
-        logger.debug(
-            f"Classification: domain={classification.domain}, "
-            f"type={classification.request_type}, "
-            f"flags={classification.risk_flags}, "
-            f"lang={classification.language}, "
-            f"confidence={classification.confidence:.2f}"
-        )
-    except Exception as e:
-        logger.error(f"Classifier failed: {e}")
-        return _make_error_output(ticket, str(e))
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Classifier failed: %s", exc)
+        return _make_error_output(ticket, str(exc))
 
-    # ── Stage 2: Route Layer 1 (hard rules, no retrieval) ────────────────────
     router_result_l1: RouterResult = route_ticket(
         classification=classification,
         issue_text=ticket.issue,
-        retrieval_top_score=0.0,  # No retrieval yet
+        retrieval_top_score=0.0,
         retrieval_threshold=RETRIEVAL_THRESHOLD,
+        retrieval_attempted=False,
     )
 
     if router_result_l1.skip_retrieval:
-        # Hard rule fired — use canned response, no further processing
-        logger.info(f"Hard escalation: {router_result_l1.escalation_type or 'canned_reply'}")
         return TicketOutput(
             issue=ticket.issue,
             subject=ticket.subject,
             company=ticket.company,
             response=router_result_l1.canned_response,
-            product_area=_infer_product_area_from_domain(classification.domain),
+            product_area=_resolve_product_area(classification=classification, retrieval=None, responder=None),
             status=router_result_l1.decision,
             request_type=classification.request_type,
             justification=_build_justification(
@@ -88,35 +84,27 @@ def process_ticket(ticket: TicketInput, index: CorpusIndex) -> TicketOutput:
             ),
         )
 
-    # ── Stage 3: Retrieve ─────────────────────────────────────────────────────
     try:
         retrieval: RetrievalResult = retrieve(classification=classification, index=index)
-        logger.debug(
-            f"Retrieval: top_score={retrieval.top_score:.3f}, "
-            f"domain={retrieval.domain_used}, "
-            f"fallback={retrieval.fallback_used}, "
-            f"results={len(retrieval.results)}"
-        )
-    except Exception as e:
-        logger.error(f"Retriever failed: {e}")
-        return _make_error_output(ticket, str(e))
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Retriever failed: %s", exc)
+        return _make_error_output(ticket, str(exc))
 
-    # ── Stage 4: Route Layer 2 (retrieval quality check) ─────────────────────
     router_result_l2: RouterResult = route_ticket(
         classification=classification,
         issue_text=ticket.issue,
         retrieval_top_score=retrieval.top_score,
         retrieval_threshold=RETRIEVAL_THRESHOLD,
+        retrieval_attempted=True,
     )
 
     if router_result_l2.decision == ESCALATE:
-        logger.info(f"Soft escalation (low retrieval): {router_result_l2.escalation_type}")
         return TicketOutput(
             issue=ticket.issue,
             subject=ticket.subject,
             company=ticket.company,
             response=router_result_l2.canned_response,
-            product_area=_infer_product_area_from_domain(classification.domain),
+            product_area=_resolve_product_area(classification=classification, retrieval=retrieval, responder=None),
             status=ESCALATE,
             request_type=classification.request_type,
             justification=_build_justification(
@@ -127,25 +115,61 @@ def process_ticket(ticket: TicketInput, index: CorpusIndex) -> TicketOutput:
             ),
         )
 
-    # ── Stage 5: Respond ──────────────────────────────────────────────────────
     try:
         responder_result: ResponderResult = generate_response(
             classification=classification,
             retrieval=retrieval,
             issue=ticket.issue,
         )
-        logger.debug(f"Response generated (confidence={responder_result.confidence:.2f})")
-    except Exception as e:
-        logger.error(f"Responder failed: {e}")
-        return _make_error_output(ticket, str(e))
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Responder failed: %s", exc)
+        return _make_error_output(ticket, str(exc))
+
+    product_area = _resolve_product_area(
+        classification=classification,
+        retrieval=retrieval,
+        responder=responder_result,
+    )
+    validation = validate_grounded_response(
+        response_text=responder_result.response,
+        product_area=product_area,
+        retrieval=retrieval,
+        min_score=RESPONSE_VALIDATION_THRESHOLD,
+    )
+    if not validation.is_valid:
+        logger.warning("Escalating after response validation failure: %s", validation.reason)
+        validation_router = RouterResult(
+            decision=ESCALATE,
+            reason=f"Generated response rejected by validation: {validation.reason}",
+            escalation_type="response_validation_failed",
+            skip_retrieval=False,
+            canned_response=(
+                "We found potentially incomplete support evidence for this request, so a human "
+                "agent will follow up rather than risk an inaccurate reply."
+            ),
+        )
+        return TicketOutput(
+            issue=ticket.issue,
+            subject=ticket.subject,
+            company=ticket.company,
+            response=validation_router.canned_response,
+            product_area=product_area,
+            status=ESCALATE,
+            request_type=classification.request_type,
+            justification=_build_justification(
+                router_result=validation_router,
+                classification=classification,
+                retrieval=retrieval,
+                responder=responder_result,
+            ),
+        )
 
     return TicketOutput(
         issue=ticket.issue,
         subject=ticket.subject,
         company=ticket.company,
         response=responder_result.response,
-        product_area=responder_result.product_area
-        or _infer_product_area_from_domain(classification.domain),
+        product_area=product_area,
         status=REPLY,
         request_type=classification.request_type,
         justification=_build_justification(
@@ -157,14 +181,21 @@ def process_ticket(ticket: TicketInput, index: CorpusIndex) -> TicketOutput:
     )
 
 
-def _infer_product_area_from_domain(domain: str) -> str:
-    """Fallback product area when no better info is available."""
-    return {
-        "hackerrank": "general_support",
-        "claude": "general_support",
-        "visa": "general_support",
-        "unknown": "general_support",
-    }.get(domain, "general_support")
+def _resolve_product_area(
+    *,
+    classification: ClassificationResult,
+    retrieval: RetrievalResult | None,
+    responder: ResponderResult | None,
+) -> str:
+    if responder and responder.product_area.strip():
+        return responder.product_area.strip().replace("\\", "/")
+    if retrieval and retrieval.results:
+        return retrieval.results[0].chunk.product_area
+    if classification.product_area_hint.strip() and classification.product_area_hint != "general":
+        return classification.product_area_hint.strip().replace("\\", "/")
+    if classification.domain != "unknown":
+        return classification.domain
+    return "unknown"
 
 
 def _build_justification(
@@ -173,33 +204,29 @@ def _build_justification(
     retrieval: RetrievalResult | None,
     responder: ResponderResult | None,
 ) -> str:
-    """
-    Build the justification field for output.csv.
-    Always includes: routing decision reason, detected domain, and source doc if available.
-    """
-    parts = []
-
-    # Routing reason
-    parts.append(router_result.reason)
-
-    # Domain + classification info
+    parts = [router_result.reason]
     parts.append(
-        f"Domain: {classification.domain} | "
-        f"Type: {classification.request_type} | "
+        f"Domain: {classification.domain} | Type: {classification.request_type} | "
         f"Language: {classification.detected_language_name}"
     )
 
-    # Risk flags if any
     if classification.risk_flags:
         parts.append(f"Risk flags: {', '.join(classification.risk_flags)}")
 
-    # Source document if retrieval happened
-    if retrieval and retrieval.results:
-        top_doc = retrieval.results[0].chunk.doc_id
-        score = retrieval.results[0].score
-        parts.append(f"Top source: {top_doc} (score: {score:.3f})")
+    if retrieval is not None:
+        parts.append(
+            f"Retrieval: query='{retrieval.query_used}' | domain_used={retrieval.domain_used} | "
+            f"top_score={retrieval.top_score:.3f} | fallback_used={retrieval.fallback_used}"
+        )
+        if retrieval.results:
+            top_result = retrieval.results[0]
+            parts.append(
+                f"Top source: {top_result.chunk.doc_id} | area={top_result.chunk.product_area} | "
+                f"score={top_result.score:.3f}"
+            )
+    else:
+        parts.append("Top source: none | pre-retrieval escalation")
 
-    # Responder citation if available
     if responder and responder.justification:
         parts.append(responder.justification)
 
@@ -207,11 +234,7 @@ def _build_justification(
 
 
 def _make_error_output(ticket: TicketInput, error_msg: str) -> TicketOutput:
-    """
-    Fallback output when an unexpected error occurs during processing.
-    Always escalates — never guesses when something goes wrong.
-    """
-    logger.error(f"Pipeline error, escalating: {error_msg}")
+    logger.error("Pipeline error, escalating: %s", error_msg)
     return TicketOutput(
         issue=ticket.issue,
         subject=ticket.subject,
@@ -220,8 +243,8 @@ def _make_error_output(ticket: TicketInput, error_msg: str) -> TicketOutput:
             "We encountered an error processing your request. "
             "A human agent will review and respond to your ticket."
         ),
-        product_area="general_support",
-        status="escalated",
+        product_area="unknown",
+        status=ESCALATE,
         request_type="product_issue",
-        justification=f"Pipeline error: {error_msg[:100]}",
+        justification=f"Pipeline error: {error_msg[:160]}",
     )

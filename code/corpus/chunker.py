@@ -31,7 +31,7 @@ def _tokenise(text: str) -> list[str]:
 
 def _make_chunk(doc: Doc, n: int, paragraphs: list[str]) -> Chunk:
     """Assemble a Chunk from a list of paragraph strings."""
-    chunk_text = doc.title + " " + " ".join(paragraphs)
+    chunk_text = f"{doc.title} {doc.product_area} {doc.doc_id} " + " ".join(paragraphs)
     return Chunk(
         chunk_id=f"{doc.doc_id}__chunk_{n}",
         doc_id=doc.doc_id,

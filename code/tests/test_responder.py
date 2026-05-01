@@ -1,12 +1,18 @@
-"""Tests for agent/responder.py. All LLM calls are mocked."""
+"""
+Tests for agent/responder.py.
+All LLM calls are mocked — tests run without GROQ_API_KEY.
+"""
 from __future__ import annotations
 
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from agent.classifier import ClassificationResult
 from agent.responder import RESPONDER_SYSTEM_PROMPT, ResponderResult, generate_response
 from agent.retriever import RetrievalResult
+from agent.llm_service import LLMResponse
 from corpus.chunker import Chunk
 from corpus.index import SearchResult
 
@@ -34,12 +40,14 @@ def make_retrieval(score=0.5) -> RetrievalResult:
     )
 
 
-def make_mock_llm_response(json_data: dict) -> MagicMock:
-    mock_content = MagicMock()
-    mock_content.text = json.dumps(json_data)
-    mock_response = MagicMock()
-    mock_response.content = [mock_content]
-    return mock_response
+def make_mock_llm_response(json_data: dict) -> LLMResponse:
+    return LLMResponse(
+        text=json.dumps(json_data),
+        raw_response=MagicMock(),
+        model="test-model",
+        provider="groq",
+        stop_reason="stop",
+    )
 
 
 VALID_RESPONSE_DATA = {
@@ -50,66 +58,61 @@ VALID_RESPONSE_DATA = {
 }
 
 
-@patch("agent.llm_client.get_llm_client")
-@patch("agent.llm_client.get_model_name", return_value="anthropic.claude-3-5-haiku-20241022-v1:0")
+@patch("agent.responder.execute_llm_call")
+@patch("agent.llm_client.should_use_live_llm")
 class TestGenerateResponse:
-    def test_returns_responder_result(self, mock_model, mock_client_fn):
-        mock_client = MagicMock()
-        mock_client_fn.return_value = mock_client
-        mock_client.messages.create.return_value = make_mock_llm_response(VALID_RESPONSE_DATA)
+    def test_returns_responder_result(self, mock_should_use, mock_execute):
+        mock_should_use.return_value = True
+        mock_execute.return_value = make_mock_llm_response(VALID_RESPONSE_DATA)
 
         result = generate_response(make_classification(), make_retrieval(), "How long do tests stay active?")
         assert isinstance(result, ResponderResult)
         assert result.response != ""
 
-    def test_response_populated_correctly(self, mock_model, mock_client_fn):
-        mock_client = MagicMock()
-        mock_client_fn.return_value = mock_client
-        mock_client.messages.create.return_value = make_mock_llm_response(VALID_RESPONSE_DATA)
+    def test_response_populated_correctly(self, mock_should_use, mock_execute):
+        mock_should_use.return_value = True
+        mock_execute.return_value = make_mock_llm_response(VALID_RESPONSE_DATA)
 
         result = generate_response(make_classification(), make_retrieval(), "test issue")
         assert "indefinitely" in result.response
         assert result.product_area == "screen/test-settings"
         assert "hackerrank/screen/test.md" in result.justification
 
-    def test_source_doc_from_top_retrieval(self, mock_model, mock_client_fn):
-        mock_client = MagicMock()
-        mock_client_fn.return_value = mock_client
-        mock_client.messages.create.return_value = make_mock_llm_response(VALID_RESPONSE_DATA)
+    def test_source_doc_from_top_retrieval(self, mock_should_use, mock_execute):
+        mock_should_use.return_value = True
+        mock_execute.return_value = make_mock_llm_response(VALID_RESPONSE_DATA)
 
         result = generate_response(make_classification(), make_retrieval(), "test")
         assert result.source_doc == "hackerrank/screen/test.md"
 
-    def test_json_parse_failure_graceful_fallback(self, mock_model, mock_client_fn):
-        mock_client = MagicMock()
-        mock_client_fn.return_value = mock_client
-        mock_content = MagicMock()
-        mock_content.text = "This is not JSON at all"
-        mock_response = MagicMock()
-        mock_response.content = [mock_content]
-        mock_client.messages.create.return_value = mock_response
+    def test_json_parse_failure_graceful_fallback(self, mock_should_use, mock_execute):
+        mock_should_use.return_value = True
+        mock_execute.return_value = LLMResponse(
+            text="This is not JSON at all",
+            raw_response=MagicMock(),
+            model="test",
+            provider="groq",
+        )
 
         result = generate_response(make_classification(), make_retrieval(), "test")
         assert isinstance(result, ResponderResult)
         assert result.response != ""  # Should have fallback, not crash
 
-    def test_multilingual_instruction_in_prompt(self, mock_model, mock_client_fn):
-        mock_client = MagicMock()
-        mock_client_fn.return_value = mock_client
-        mock_client.messages.create.return_value = make_mock_llm_response(VALID_RESPONSE_DATA)
+    def test_multilingual_instruction_in_prompt(self, mock_should_use, mock_execute):
+        mock_should_use.return_value = True
+        mock_execute.return_value = make_mock_llm_response(VALID_RESPONSE_DATA)
 
         clf = make_classification(domain="visa", language="fr")
         generate_response(clf, make_retrieval(), "Ma carte est bloquée")
 
-        call_args = mock_client.messages.create.call_args
-        user_message = call_args.kwargs["messages"][0]["content"]
-        assert "French" in user_message  # Language instruction injected
+        call_args = mock_execute.call_args
+        config = call_args.args[0]
+        assert "French" in config.user_message  # Language instruction injected
 
-    def test_confidence_clamped(self, mock_model, mock_client_fn):
-        mock_client = MagicMock()
-        mock_client_fn.return_value = mock_client
+    def test_confidence_clamped(self, mock_should_use, mock_execute):
+        mock_should_use.return_value = True
         data = {**VALID_RESPONSE_DATA, "confidence": 99.0}
-        mock_client.messages.create.return_value = make_mock_llm_response(data)
+        mock_execute.return_value = make_mock_llm_response(data)
 
         result = generate_response(make_classification(), make_retrieval(), "test")
         assert 0.0 <= result.confidence <= 1.0
