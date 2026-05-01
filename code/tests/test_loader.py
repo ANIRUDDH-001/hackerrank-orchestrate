@@ -5,15 +5,15 @@ Tests must pass even if ANTHROPIC_API_KEY is not set.
 """
 from __future__ import annotations
 
-import pytest
 from pathlib import Path
+
+import pytest
 
 from corpus.loader import (
     Doc,
     _infer_domain,
     _infer_product_area,
     load_corpus,
-    load_doc,
 )
 
 DATA_DIR = Path(__file__).parent.parent.parent / "data"

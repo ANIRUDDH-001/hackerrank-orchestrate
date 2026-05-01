@@ -1,17 +1,14 @@
 """Tests for corpus/chunker.py."""
 from __future__ import annotations
 
-import pytest
 from pathlib import Path
 
-from corpus.loader import Doc
 from corpus.chunker import (
-    CHUNK_TARGET_TOKENS,
     MIN_CHUNK_TOKENS,
     chunk_corpus,
     chunk_doc,
 )
-
+from corpus.loader import Doc
 
 # ---------------------------------------------------------------------------
 # Fixture helpers
