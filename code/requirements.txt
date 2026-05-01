@@ -1,5 +1,5 @@
 # Core LLM client
-anthropic==0.52.0
+anthropic[bedrock]==0.52.0
 
 # BM25 retrieval
 rank-bm25==0.2.2

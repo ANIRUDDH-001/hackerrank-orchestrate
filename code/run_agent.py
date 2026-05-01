@@ -4,12 +4,12 @@ This script patches `agent.llm_client.get_llm_client` to return a deterministic
 mock that avoids external network calls and then invokes `main.main()`.
 """
 from __future__ import annotations
+
 import json
 import sys
 from unittest.mock import MagicMock
 
 from agent import llm_client
-
 
 MOCK_CLASSIFICATION = {
     "domain": "hackerrank",

@@ -48,11 +48,11 @@ VALID_CLASSIFICATION = {
 # ---------------------------------------------------------------------------
 
 
-@patch("anthropic.Anthropic")
+@patch("agent.llm_client.get_llm_client")
 class TestClassifyTicket:
-    def test_returns_classification_result(self, mock_anthropic_cls):
+    def test_returns_classification_result(self, mock_get_client):
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         mock_client.messages.create.return_value = make_mock_response(VALID_CLASSIFICATION)
 
         result = classify_ticket(
@@ -66,9 +66,9 @@ class TestClassifyTicket:
         assert result.request_type == "product_issue"
         assert result.risk_flags == []
 
-    def test_company_field_overrides_domain(self, mock_anthropic_cls):
+    def test_company_field_overrides_domain(self, mock_get_client):
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         wrong_domain_data = {**VALID_CLASSIFICATION, "domain": "visa"}  # LLM says visa
         mock_client.messages.create.return_value = make_mock_response(wrong_domain_data)
 
@@ -80,27 +80,27 @@ class TestClassifyTicket:
         # Company field must win
         assert result.domain == "hackerrank"
 
-    def test_invalid_domain_falls_back_to_unknown(self, mock_anthropic_cls):
+    def test_invalid_domain_falls_back_to_unknown(self, mock_get_client):
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         bad_data = {**VALID_CLASSIFICATION, "domain": "totally_invalid_domain"}
         mock_client.messages.create.return_value = make_mock_response(bad_data)
 
         result = classify_ticket("issue", "", "None")
         assert result.domain == "unknown"
 
-    def test_invalid_request_type_falls_back(self, mock_anthropic_cls):
+    def test_invalid_request_type_falls_back(self, mock_get_client):
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         bad_data = {**VALID_CLASSIFICATION, "request_type": "nonsense"}
         mock_client.messages.create.return_value = make_mock_response(bad_data)
 
         result = classify_ticket("issue", "", "Claude")
         assert result.request_type == "product_issue"
 
-    def test_unknown_risk_flags_filtered_out(self, mock_anthropic_cls):
+    def test_unknown_risk_flags_filtered_out(self, mock_get_client):
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         data = {**VALID_CLASSIFICATION, "risk_flags": ["fraud", "made_up_flag"]}
         mock_client.messages.create.return_value = make_mock_response(data)
 
@@ -108,23 +108,25 @@ class TestClassifyTicket:
         assert "fraud" in result.risk_flags
         assert "made_up_flag" not in result.risk_flags
 
-    def test_confidence_clamped_to_0_1(self, mock_anthropic_cls):
+    def test_confidence_clamped_to_0_1(self, mock_get_client):
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         data = {**VALID_CLASSIFICATION, "confidence": 5.0}  # Out of range
         mock_client.messages.create.return_value = make_mock_response(data)
 
         result = classify_ticket("issue", "", "Claude")
         assert 0.0 <= result.confidence <= 1.0
 
-    def test_raises_value_error_without_api_key(self, mock_anthropic_cls, monkeypatch):
+    def test_raises_value_error_without_api_key(self, mock_get_client, monkeypatch):
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.setenv("SENTINEL_LLM_PROVIDER", "anthropic")
+        mock_get_client.side_effect = ValueError("ANTHROPIC_API_KEY environment variable not set")
         with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
             classify_ticket("issue", "", "HackerRank")
 
-    def test_multilingual_flag_for_french_ticket(self, mock_anthropic_cls):
+    def test_multilingual_flag_for_french_ticket(self, mock_get_client):
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         french_data = {
             **VALID_CLASSIFICATION,
             "domain": "visa",
@@ -142,9 +144,9 @@ class TestClassifyTicket:
         assert "multilingual" in result.risk_flags
         assert result.language == "fr"
 
-    def test_raises_runtime_error_on_bad_json(self, mock_anthropic_cls):
+    def test_raises_runtime_error_on_bad_json(self, mock_get_client):
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         mock_content = MagicMock()
         mock_content.text = "This is not JSON at all"
         mock_response = MagicMock()
@@ -154,10 +156,10 @@ class TestClassifyTicket:
         with pytest.raises(RuntimeError, match="non-JSON"):
             classify_ticket("issue", "", "Claude")
 
-    def test_json_with_markdown_fences_parsed(self, mock_anthropic_cls):
+    def test_json_with_markdown_fences_parsed(self, mock_get_client):
         """Model wraps JSON in ```json ... ``` fences — should still parse."""
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         fenced = "```json\n" + json.dumps(VALID_CLASSIFICATION) + "\n```"
         mock_content = MagicMock()
         mock_content.text = fenced
@@ -168,20 +170,20 @@ class TestClassifyTicket:
         result = classify_ticket("How long do tests stay active?", "Test expiry", "HackerRank")
         assert result.domain == "hackerrank"
 
-    def test_single_llm_call_made(self, mock_anthropic_cls):
+    def test_single_llm_call_made(self, mock_get_client):
         """classify_ticket must make exactly ONE API call."""
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         mock_client.messages.create.return_value = make_mock_response(VALID_CLASSIFICATION)
 
         classify_ticket("issue text", "subject", "HackerRank")
 
         assert mock_client.messages.create.call_count == 1
 
-    def test_model_override_respected(self, mock_anthropic_cls):
+    def test_model_override_respected(self, mock_get_client):
         """Explicit model parameter must be passed to the API call."""
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         mock_client.messages.create.return_value = make_mock_response(VALID_CLASSIFICATION)
 
         classify_ticket("issue", "", "HackerRank", model="claude-3-haiku-20240307")
@@ -189,19 +191,19 @@ class TestClassifyTicket:
         call_kwargs = mock_client.messages.create.call_args
         assert call_kwargs.kwargs.get("model") == "claude-3-haiku-20240307"
 
-    def test_confidence_negative_clamped(self, mock_anthropic_cls):
+    def test_confidence_negative_clamped(self, mock_get_client):
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         data = {**VALID_CLASSIFICATION, "confidence": -0.5}
         mock_client.messages.create.return_value = make_mock_response(data)
 
         result = classify_ticket("issue", "", "Claude")
         assert result.confidence >= 0.0
 
-    def test_all_risk_flags_accepted(self, mock_anthropic_cls):
+    def test_all_risk_flags_accepted(self, mock_get_client):
         """Every known risk flag must pass the filter unchanged."""
         mock_client = MagicMock()
-        mock_anthropic_cls.return_value = mock_client
+        mock_get_client.return_value = mock_client
         all_flags = [
             "fraud", "identity_theft", "security_vuln", "malicious_input",
             "account_takeover", "billing_dispute", "data_privacy",
