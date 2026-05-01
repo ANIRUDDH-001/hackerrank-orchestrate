@@ -31,3 +31,17 @@ data/index/
 data/embeddings/
 *.sqlite
 *.db
+
+# SENTINEL additions
+code/.env
+code/.sentinel_index_cache/
+code/.pytest_cache/
+code/__pycache__/
+code/**/__pycache__/
+code/.coverage
+code/coverage.xml
+code/htmlcov/
+*.pyc
+*.pyo
+*.pyd
+.Python

@@ -1,0 +1,27 @@
+# Core LLM client
+anthropic==0.52.0
+
+# BM25 retrieval
+rank-bm25==0.2.2
+
+# Language detection (for multilingual tickets)
+langdetect==1.0.9
+
+# Markdown / frontmatter parsing
+python-frontmatter==1.1.0
+
+# Environment variable loading
+python-dotenv==1.0.1
+
+# Progress bar for terminal output
+tqdm==4.67.1
+
+# CSV handling (stdlib + extras for robust quoting)
+# No pin needed — using stdlib csv module only
+
+# Testing
+pytest==8.3.5
+pytest-cov==6.1.0
+
+# Code quality (dev only — not needed for running the agent)
+ruff==0.11.6
