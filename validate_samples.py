@@ -142,7 +142,7 @@ def main():
         expected_decision = REPLY if tc["expected_status"] == "replied" else ESCALATE
         actual_decision = result.decision
         
-        status = "✓ PASS" if actual_decision == expected_decision else "✗ FAIL"
+        status = "PASS" if actual_decision == expected_decision else "FAIL"
         if actual_decision == expected_decision:
             passed += 1
         else:
@@ -160,10 +160,10 @@ def main():
     print("=" * 80)
     
     if failed == 0:
-        print("✓ All sample validations PASSED!")
+        print("All sample validations PASSED!")
         return 0
     else:
-        print(f"✗ {failed} validation(s) FAILED")
+        print(f"{failed} validation(s) FAILED")
         return 1
 
 if __name__ == "__main__":
