@@ -188,15 +188,12 @@ def classify_ticket(
         ValueError:   ANTHROPIC_API_KEY is not set.
         RuntimeError: The LLM returned content that cannot be parsed as JSON.
     """
-    # 1. Read API key
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise ValueError("ANTHROPIC_API_KEY environment variable not set")
+    # 1. Resolve model and build user message
+    from agent.llm_client import get_llm_client, get_model_name
 
-    # 2. Resolve model
-    resolved_model = model or os.environ.get("SENTINEL_MODEL", "claude-sonnet-4-20250514")
+    resolved_model = model or get_model_name()
 
-    # 3. Build user message
+    # 2. Build user message
     user_message = (
         f"Support ticket to classify:\n\n"
         f"COMPANY: {company or 'None'}\n"
@@ -205,10 +202,8 @@ def classify_ticket(
         "Return your classification as JSON."
     )
 
-    # 4. Make the API call
-    import anthropic  # imported here so tests can patch at the module level
-
-    client = anthropic.Anthropic(api_key=api_key)
+    # 3. Make the API call using the centralized llm_client (testable via patch)
+    client = get_llm_client()
     response = client.messages.create(
         model=resolved_model,
         max_tokens=max_tokens,
