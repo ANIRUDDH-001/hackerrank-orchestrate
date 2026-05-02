@@ -182,8 +182,8 @@ def _generate_response_offline(classification, retrieval, issue: str) -> Respond
     if not retrieval.results:
         return ResponderResult(
             response=(
-                "I wasn't able to find specific information about this in our support "
-                "documentation. A human agent will follow up."
+                "We were unable to locate relevant support documentation for this request. "
+                "A human agent will review and respond to your ticket."
             ),
             product_area=classification.product_area_hint or classification.domain,
             justification="Offline fallback found no relevant support documentation.",
@@ -203,8 +203,8 @@ def _generate_response_offline(classification, retrieval, issue: str) -> Respond
     response = _strip_markdown(response)
     if not response:
         response = (
-            "I wasn't able to find specific information about this in our support "
-            "documentation. A human agent will follow up."
+            "We were unable to locate relevant support documentation for this request. "
+            "A human agent will review and respond to your ticket."
         )
 
     return ResponderResult(
