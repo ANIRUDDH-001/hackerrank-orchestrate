@@ -17,12 +17,11 @@ Key responsibilities:
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +55,7 @@ class LLMResponse:
 _client_cache: dict[str, Any] = {}
 
 
-def _get_groq_client():
+def get_groq_client():
     """Get or create cached Groq client."""
     if "groq" in _client_cache:
         return _client_cache["groq"]
@@ -108,47 +107,6 @@ def _should_use_live_llm() -> bool:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# JSON RESPONSE EXTRACTION
-# ──────────────────────────────────────────────────────────────────────────────
-
-
-def _extract_json_response(raw_text: str) -> dict[str, Any]:
-    """Extract JSON object from LLM response text.
-
-    Handles:
-    - Plain JSON: { ... }
-    - Markdown-wrapped: ```json\n{ ... }\n```
-    - JSON in preamble + markdown: "Here's the JSON:\n```json\n{ ... }\n```"
-
-    Args:
-        raw_text: The raw text response from the LLM.
-
-    Returns:
-        Parsed JSON as dict.
-
-    Raises:
-        ValueError: If no valid JSON found or JSON parsing fails.
-    """
-    # Try to extract JSON from markdown code block first
-    json_pattern = r"```(?:json)?\s*\n(.*?)\n```"
-    matches = re.findall(json_pattern, raw_text, re.DOTALL)
-    if matches:
-        json_str = matches[0].strip()
-    else:
-        # Try to find JSON object directly (assumes it's the main content)
-        json_str = raw_text.strip()
-
-    # Parse JSON
-    try:
-        return json.loads(json_str)
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            f"Failed to parse JSON from LLM response: {exc}\n"
-            f"Raw text (first 200 chars): {raw_text[:200]}"
-        ) from exc
-
-
-# ──────────────────────────────────────────────────────────────────────────────
 # PROVIDER-SPECIFIC IMPLEMENTATIONS
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -162,18 +120,18 @@ FALLBACK_MODELS = [
 
 def _call_groq(config: LLMCallConfig) -> LLMResponse:
     """Execute LLM call against Groq API with automatic fallback."""
-    client = _get_groq_client()
-    
+    client = get_groq_client()
+
     models_to_try = []
     if config.model and config.model not in FALLBACK_MODELS:
         models_to_try.append(config.model)
-    
+
     for m in FALLBACK_MODELS:
         if m not in models_to_try:
             models_to_try.append(m)
 
     last_exc = None
-    
+
     for model in models_to_try:
         try:
             logger.debug(
@@ -260,5 +218,5 @@ __all__ = [
     "LLMCallConfig",
     "LLMResponse",
     "execute_llm_call",
-    "extract_json_response",
+    "get_groq_client",
 ]

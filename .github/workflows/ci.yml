@@ -78,19 +78,20 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Check output schema
-        working-directory: code
-        run: python -c "
-import csv, sys, pathlib
-output = pathlib.Path('../support_tickets/output.csv')
-if not output.exists():
-    print('output.csv not found — skipping schema check')
-    sys.exit(0)
-required = {'issue','subject','company','response','product_area','status','request_type','justification'}
-with open(output) as f:
-    reader = csv.DictReader(f)
-    missing = required - set(k.lower() for k in reader.fieldnames or [])
-    if missing:
-        print(f'Missing columns: {missing}')
-        sys.exit(1)
-print('Schema OK')
-"
+        working-directory: .
+        run: |
+          python -c "
+          import csv, sys, pathlib
+          output = pathlib.Path('support_issues/output.csv')
+          if not output.exists():
+              print('output.csv not found — skipping schema check')
+              sys.exit(0)
+          required = {'issue','subject','company','response','product_area','status','request_type','justification'}
+          with open(output) as f:
+              reader = csv.DictReader(f)
+              missing = required - set(k.lower() for k in reader.fieldnames or [])
+              if missing:
+                  print(f'Missing columns: {missing}')
+                  sys.exit(1)
+          print('Schema OK')
+          "

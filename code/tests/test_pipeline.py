@@ -6,15 +6,13 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import pytest
-
-from pipeline import TicketInput, TicketOutput, process_ticket
 from agent.classifier import ClassificationResult
 from agent.responder import ResponderResult
 from agent.retriever import RetrievalResult
 from agent.router import ESCALATE, REPLY
 from corpus.chunker import Chunk
 from corpus.index import SearchResult
+from pipeline import TicketInput, TicketOutput, process_ticket
 
 
 def make_mock_classification(domain="hackerrank", risk_flags=None):
@@ -68,7 +66,7 @@ class TestProcessTicket:
         mock_clf.return_value = make_mock_classification()
         mock_ret.return_value = make_mock_retrieval()
         mock_gen.return_value = make_mock_responder_result()
-        
+
         mock_index = MagicMock()
 
         result = process_ticket(
@@ -85,7 +83,7 @@ class TestProcessTicket:
         mock_clf.return_value = make_mock_classification()
         mock_ret.return_value = make_mock_retrieval()
         mock_gen.return_value = make_mock_responder_result()
-        
+
         mock_index = MagicMock()
 
         result = process_ticket(
@@ -101,7 +99,7 @@ class TestProcessTicket:
     @patch("pipeline.generate_response")
     def test_malicious_ticket_escalates_without_retrieval_or_response(self, mock_gen, mock_clf):
         mock_clf.return_value = make_mock_classification(risk_flags=["malicious_input"])
-        
+
         mock_index = MagicMock()
 
         result = process_ticket(
@@ -120,7 +118,7 @@ class TestProcessTicket:
         clf.risk_flags = ["bug"]
         mock_clf.return_value = clf
         mock_ret.return_value = make_mock_retrieval(score=0.0) # low score
-        
+
         mock_index = MagicMock()
 
         result = process_ticket(
@@ -136,7 +134,7 @@ class TestProcessTicket:
         mock_clf.return_value = make_mock_classification()
         mock_ret.return_value = make_mock_retrieval()
         mock_gen.return_value = make_mock_responder_result()
-        
+
         mock_index = MagicMock()
 
         result = process_ticket(
@@ -154,7 +152,7 @@ class TestProcessTicket:
         mock_clf.return_value = make_mock_classification()
         mock_ret.return_value = make_mock_retrieval(score=0.8)
         mock_gen.return_value = make_mock_responder_result()
-        
+
         mock_index = MagicMock()
 
         result = process_ticket(
@@ -175,7 +173,7 @@ class TestProcessTicket:
         mock_gen.return_value = make_mock_responder_result(
             response="Visit https://unsupported.example.com for details."
         )
-        
+
         mock_index = MagicMock()
 
         result = process_ticket(

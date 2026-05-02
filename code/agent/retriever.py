@@ -4,9 +4,10 @@ import logging
 import os
 from dataclasses import dataclass
 
-from agent.classifier import ClassificationResult
 from corpus.index import CorpusIndex, SearchResult
 from corpus.loader import Domain
+
+from agent.classifier import ClassificationResult
 
 logger = logging.getLogger(__name__)
 

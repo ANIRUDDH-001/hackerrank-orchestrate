@@ -12,8 +12,9 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from agent.llm_service import LLMCallConfig, execute_llm_call
 from corpus.loader import Domain
+
+from agent.llm_service import LLMCallConfig, execute_llm_call
 
 logger = logging.getLogger(__name__)
 
@@ -265,14 +266,14 @@ def _classification_from_raw_text(raw_text: str, company: str, issue: str) -> Cl
     """Parse and normalize live classifier output."""
     import re
     raw_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
-    
+
     if raw_text.startswith("```"):
         raw_text = raw_text.split("```")[1]
         if raw_text.startswith("json\n"):
             raw_text = raw_text[5:]
         elif raw_text.startswith("json"):
             raw_text = raw_text[4:]
-        
+
     raw_text = raw_text.strip()
 
     try:
@@ -389,8 +390,46 @@ def _detect_domain(text: str, company: str) -> Domain:
 def _detect_request_type(text: str, risk_flags: list[RiskFlag]) -> RequestType:
     if "malicious_input" in risk_flags or "out_of_scope" in risk_flags:
         return "invalid"
-    if any(token in text for token in ("feature request", "i want", "please add", "would like a feature")):
+
+    # Only flag as feature_request when the user explicitly asks for NEW functionality.
+    # Broad phrases like "i want" must NOT match — they also appear in how-to requests
+    # (e.g. "I want to remove an employee from our account").
+    _FEATURE_REQUEST_SIGNALS = (
+        "add feature",
+        "new feature",
+        "feature request",
+        "please add",
+        "would be nice if",
+        "wishlist",
+        "could you build",
+        "request for",
+        "would like a feature",
+        "would love a feature",
+        "it would be great if",
+    )
+    if any(token in text for token in _FEATURE_REQUEST_SIGNALS):
         return "feature_request"
+
+    # Explicit user/seat management actions on an existing platform are product_issue.
+    _USER_MGMT_SIGNALS = (
+        "remove them",
+        "remove user",
+        "remove employee",
+        "remove member",
+        "add user",
+        "add employee",
+        "add member",
+        "add seat",
+        "manage users",
+        "manage seats",
+        "managing users",
+        "user management",
+        "seat management",
+        "transfer ownership",
+    )
+    if any(token in text for token in _USER_MGMT_SIGNALS):
+        return "product_issue"
+
     if any(
         token in text
         for token in ("not working", "broken", "failing", "error", "issue", "down", "bug", "outage")

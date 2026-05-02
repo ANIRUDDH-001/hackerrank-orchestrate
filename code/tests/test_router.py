@@ -6,7 +6,6 @@ Tests must be fast (< 1 second total).
 from __future__ import annotations
 
 import pytest
-
 from agent.classifier import ClassificationResult
 from agent.router import ESCALATE, REPLY, route_ticket
 

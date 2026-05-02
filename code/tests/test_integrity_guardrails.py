@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-
 REPO_CODE_DIR = Path(__file__).parent.parent
 PRODUCTION_FILES = [
     path

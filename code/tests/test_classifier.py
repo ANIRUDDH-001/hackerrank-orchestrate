@@ -8,7 +8,6 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
-
 from agent.classifier import (
     CLASSIFIER_SYSTEM_PROMPT,
     ClassificationResult,
@@ -299,3 +298,55 @@ class TestClassifierSystemPrompt:
 
     def test_prompt_says_no_routing(self):
         assert "routing" in CLASSIFIER_SYSTEM_PROMPT.lower()
+
+
+# ---------------------------------------------------------------------------
+# Offline heuristic: _detect_request_type
+# ---------------------------------------------------------------------------
+
+
+class TestOfflineRequestTypeHeuristic:
+    """
+    Pure heuristic tests for _detect_request_type via classify_ticket in offline mode.
+    No API key or mocking required.
+    """
+
+    def _offline_classify(self, issue: str, company: str = "HackerRank") -> str:
+        """Helper: classify in offline mode and return request_type."""
+        from unittest.mock import patch
+
+        with patch("agent.llm_client.should_use_live_llm", return_value=False):
+            from agent.classifier import classify_ticket
+            result = classify_ticket(issue=issue, subject="", company=company)
+            return result.request_type
+
+    def test_employee_removal_is_product_issue(self):
+        """
+        Regression: 'I want to remove them from our HackerRank hiring account'
+        must be product_issue, NOT feature_request.
+        """
+        issue = (
+            "one of my employee has left. "
+            "I want to remove them from our hackerrank hiring account"
+        )
+        assert self._offline_classify(issue) == "product_issue"
+
+    def test_add_user_is_product_issue(self):
+        """Adding a new user to an existing platform is product_issue."""
+        issue = "How do I add a new employee to our HackerRank hiring account?"
+        assert self._offline_classify(issue) == "product_issue"
+
+    def test_explicit_feature_request_is_feature_request(self):
+        """Explicit new-feature request keyword must still classify as feature_request."""
+        issue = "It would be great if HackerRank could add feature for team scoring."
+        assert self._offline_classify(issue) == "feature_request"
+
+    def test_wishlist_is_feature_request(self):
+        """'wishlist' keyword must classify as feature_request."""
+        issue = "wishlist: I would love dark mode in the candidate portal."
+        assert self._offline_classify(issue) == "feature_request"
+
+    def test_broken_test_is_bug(self):
+        """'not working' keyword must classify as bug."""
+        issue = "The candidate test is not working and shows an error."
+        assert self._offline_classify(issue) == "bug"

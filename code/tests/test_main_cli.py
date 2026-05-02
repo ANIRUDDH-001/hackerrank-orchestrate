@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-from pathlib import Path
 
 from main import CANONICAL_INPUT, CANONICAL_OUTPUT, main, parse_args, resolve_input_path
 from pipeline import TicketOutput

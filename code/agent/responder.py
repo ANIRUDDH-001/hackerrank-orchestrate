@@ -112,7 +112,7 @@ def _result_from_raw_text(raw_text: str, classification, retrieval) -> Responder
     """Parse LLM responder output into a normalized result."""
     import re
     raw_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
-    
+
     if raw_text.startswith("```"):
         raw_text = raw_text.split("```")[1]
         if raw_text.startswith("json\n"):
@@ -121,7 +121,7 @@ def _result_from_raw_text(raw_text: str, classification, retrieval) -> Responder
             raw_text = raw_text[4:]
         if raw_text.endswith("```"):
             raw_text = raw_text[:-3]
-    
+
     raw_text = raw_text.strip()
 
     try:
@@ -146,6 +146,37 @@ def _result_from_raw_text(raw_text: str, classification, retrieval) -> Responder
     )
 
 
+def _strip_markdown(text: str) -> str:
+    """Clean up markdown syntax and metadata for a plain-text response."""
+    # 1 & 2: Bold and Italic markers
+    text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
+    text = re.sub(r"__(.*?)__", r"\1", text)
+    text = re.sub(r"_(.*?)_", r"\1", text)
+
+    lines = []
+    for line in text.splitlines():
+        # 6: Strip leading/trailing whitespace
+        clean_line = line.strip()
+
+        # 4: Remove 'Last updated:' lines entirely
+        if "Last updated:" in clean_line:
+            continue
+
+        # 3: Remove '#' prefix from headings
+        clean_line = re.sub(r"^#+\s*", "", clean_line)
+
+        # 6: Remove blank lines
+        if not clean_line:
+            continue
+
+        # 5: Collapse multiple spaces
+        clean_line = re.sub(r" +", " ", clean_line)
+
+        lines.append(clean_line)
+
+    return " ".join(lines).strip()
+
+
 def _generate_response_offline(classification, retrieval, issue: str) -> ResponderResult:
     """Deterministic grounded response generator used in offline mode."""
     if not retrieval.results:
@@ -167,7 +198,9 @@ def _generate_response_offline(classification, retrieval, issue: str) -> Respond
         chunk_text=top_result.chunk.text,
         language=classification.language,
     )
+    evidence_sentences = [_strip_markdown(s) for s in evidence_sentences]
     response = " ".join(evidence_sentences).strip()
+    response = _strip_markdown(response)
     if not response:
         response = (
             "I wasn't able to find specific information about this in our support "

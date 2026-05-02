@@ -7,12 +7,10 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from agent.classifier import ClassificationResult
+from agent.llm_service import LLMResponse
 from agent.responder import RESPONDER_SYSTEM_PROMPT, ResponderResult, generate_response
 from agent.retriever import RetrievalResult
-from agent.llm_service import LLMResponse
 from corpus.chunker import Chunk
 from corpus.index import SearchResult
 

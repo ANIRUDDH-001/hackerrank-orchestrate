@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Literal
-
-from groq import Groq
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +45,7 @@ def should_use_live_llm() -> bool:
     return False
 
 
-def get_llm_client() -> Groq:
+def get_llm_client() -> Any:
     """Return a configured Groq client."""
     provider = resolve_provider_mode()
 
@@ -55,25 +53,13 @@ def get_llm_client() -> Groq:
         raise ValueError("Live LLM client requested while SENTINEL_LLM_PROVIDER=offline.")
 
     if provider == "groq":
-        return _get_groq_client()
+        from agent.llm_service import get_groq_client
+        return get_groq_client()
 
     raise ValueError(
         "No live LLM credentials available. "
         "Set GROQ_API_KEY environment variable or use SENTINEL_LLM_PROVIDER=offline."
     )
-
-
-def _get_groq_client() -> Groq:
-    """Build a Groq API client."""
-    api_key = os.environ.get("GROQ_API_KEY")
-    if not api_key:
-        raise ValueError(
-            "GROQ_API_KEY environment variable not set. "
-            "Set SENTINEL_LLM_PROVIDER=offline to use deterministic fallback."
-        )
-
-    logger.info("Using Groq API with max_retries=0")
-    return Groq(api_key=api_key, max_retries=0)
 
 
 def get_model_name() -> str:
