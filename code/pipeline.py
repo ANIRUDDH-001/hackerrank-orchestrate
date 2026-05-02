@@ -188,14 +188,45 @@ def _resolve_product_area(
     responder: ResponderResult | None,
 ) -> str:
     if responder and responder.product_area.strip():
-        return responder.product_area.strip().replace("\\", "/")
+        raw = responder.product_area.strip().replace("\\", "/")
+        return _clean_product_area_path(raw)
     if retrieval and retrieval.results:
-        return retrieval.results[0].chunk.product_area
+        raw = retrieval.results[0].chunk.product_area
+        return _clean_product_area_path(raw)
     if classification.product_area_hint.strip() and classification.product_area_hint != "general":
-        return classification.product_area_hint.strip().replace("\\", "/")
+        raw = classification.product_area_hint.strip().replace("\\", "/")
+        return _clean_product_area_path(raw)
     if classification.domain != "unknown":
         return classification.domain
     return "unknown"
+
+
+def _clean_product_area_path(value: str) -> str:
+    """Strip corpus file paths down to the last 2 path segments for readability.
+
+    E.g. 'data/hackerrank/hackerrank_community/subscriptions-payments-and-billing'
+         becomes 'community/billing'.
+    """
+    value = value.strip().replace("\\", "/")
+    if value.startswith("data/"):
+        segments = [s for s in value.split("/") if s]
+        if len(segments) >= 2:
+            last_two = segments[-2:]
+            # Further clean: strip common prefixes like 'hackerrank_'
+            cleaned = []
+            for seg in last_two:
+                # Remove product name prefixes (e.g. hackerrank_community -> community)
+                for prefix in ("hackerrank_", "claude_", "visa_"):
+                    if seg.startswith(prefix):
+                        seg = seg[len(prefix):]
+                        break
+                # Convert kebab-case verbose names to shorter form
+                seg = seg.replace("subscriptions-payments-and-", "")
+                seg = seg.replace("subscriptions-and-", "")
+                cleaned.append(seg)
+            return "/".join(cleaned)
+        return segments[-1] if segments else value
+    return value
 
 
 def _build_justification(

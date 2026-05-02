@@ -200,7 +200,7 @@ def classify_ticket(
     company: str,
     *,
     model: str | None = None,
-    max_tokens: int = 512,
+    max_tokens: int = 1024,
     temperature: float = 0.0,
 ) -> ClassificationResult:
     """Classify a support ticket using live LLMs or deterministic fallback."""
@@ -278,7 +278,16 @@ def _classification_from_raw_text(raw_text: str, company: str, issue: str) -> Cl
     try:
         data: dict = json.loads(raw_text)
     except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Classifier returned non-JSON: {raw_text[:200]}") from exc
+        # Fallback: if truncated JSON, try to extract key fields via regex
+        if raw_text.lstrip().startswith("{"):
+            logger.warning("JSON parse failed, attempting regex extraction from truncated output")
+            data = _extract_fields_via_regex(raw_text)
+            if data:
+                logger.info("Regex fallback recovered partial classification: %s", data)
+            else:
+                raise RuntimeError(f"Classifier returned non-JSON: {raw_text[:200]}") from exc
+        else:
+            raise RuntimeError(f"Classifier returned non-JSON: {raw_text[:200]}") from exc
 
     risk_flags_raw: list = data.get("risk_flags", [])
     risk_flags = [flag for flag in risk_flags_raw if flag in _VALID_RISK_FLAGS]
@@ -499,7 +508,68 @@ def _detect_language(text: str) -> tuple[str, str]:
 
 def _normalize_text(text: str) -> str:
     normalized = text.lower()
-    normalized = normalized.replace("’", "'")
+    normalized = normalized.replace("\u2019", "'")
     normalized = normalized.replace("`", "'")
     normalized = re.sub(r"\s+", " ", normalized)
     return normalized.strip()
+
+
+def _extract_fields_via_regex(raw_text: str) -> dict | None:
+    """Best-effort extraction of key fields from truncated JSON via regex.
+
+    Used when the LLM produced valid JSON but it was cut off by the token limit.
+    Returns a partial dict with at least 'domain' if extraction succeeds, else None.
+    """
+    extracted: dict = {}
+
+    # domain
+    m = re.search(r'"domain"\s*:\s*"([^"]+)"', raw_text)
+    if m:
+        extracted["domain"] = m.group(1)
+
+    # request_type
+    m = re.search(r'"request_type"\s*:\s*"([^"]+)"', raw_text)
+    if m:
+        extracted["request_type"] = m.group(1)
+
+    # risk_flags — try to capture the array contents
+    m = re.search(r'"risk_flags"\s*:\s*\[([^\]]*)', raw_text)
+    if m:
+        flags_str = m.group(1)
+        flags = re.findall(r'"([^"]+)"', flags_str)
+        extracted["risk_flags"] = flags
+
+    # language
+    m = re.search(r'"language"\s*:\s*"([^"]+)"', raw_text)
+    if m:
+        extracted["language"] = m.group(1)
+
+    # detected_language_name
+    m = re.search(r'"detected_language_name"\s*:\s*"([^"]+)"', raw_text)
+    if m:
+        extracted["detected_language_name"] = m.group(1)
+
+    # search_query
+    m = re.search(r'"search_query"\s*:\s*"([^"]+)"', raw_text)
+    if m:
+        extracted["search_query"] = m.group(1)
+
+    # product_area_hint
+    m = re.search(r'"product_area_hint"\s*:\s*"([^"]+)"', raw_text)
+    if m:
+        extracted["product_area_hint"] = m.group(1)
+
+    # confidence
+    m = re.search(r'"confidence"\s*:\s*([0-9.]+)', raw_text)
+    if m:
+        extracted["confidence"] = float(m.group(1))
+
+    # reasoning
+    m = re.search(r'"reasoning"\s*:\s*"([^"]*)"', raw_text)
+    if m:
+        extracted["reasoning"] = m.group(1)
+
+    if "domain" not in extracted:
+        return None
+
+    return extracted

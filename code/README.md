@@ -24,10 +24,8 @@ The architecture is:
 
 Set `SENTINEL_LLM_PROVIDER` to one of:
 
-- `auto` (recommended): use Bedrock if configured, then Anthropic, otherwise deterministic offline fallback
-- `bedrock`: require AWS Bedrock credentials
-- `anthropic`: require direct Anthropic API credentials
-- `offline`: force deterministic non-LLM fallback mode
+- `groq` (default): use the Groq API for live LLM inference (requires `GROQ_API_KEY`)
+- `offline`: force deterministic non-LLM fallback mode (no API key needed)
 
 ## Environment Setup
 

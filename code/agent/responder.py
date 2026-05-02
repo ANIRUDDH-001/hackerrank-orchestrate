@@ -35,6 +35,11 @@ OUTPUT FORMAT - respond with a JSON object containing EXACTLY these fields:
   "confidence": <0.0 to 1.0>
 }
 
+PRODUCT AREA RULES:
+- product_area must be a short human-readable category (e.g. 'screen/tests', 'billing', 'account-management', 'privacy', 'dispute-resolution')
+- NEVER use a file path as product_area (e.g. never 'data/hackerrank/...' or 'data/visa/...')
+- Keep it to 1-3 words maximum
+
 Return ONLY valid JSON. No preamble, no explanation outside the JSON.
 """.strip()
 
