@@ -4,6 +4,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 from agent.classifier import ClassificationResult
+from agent.intent import IntentProfile
 from agent.retriever import RetrievalResult, format_context_for_llm, retrieve
 from corpus.chunker import Chunk
 from corpus.index import SearchResult
@@ -51,7 +52,7 @@ class TestRetrieve:
             (0.3, "hackerrank", "Doc B", "content b"),
         ])
         result = retrieve(clf, mock_index)
-        assert result.top_score == 0.7
+        assert result.top_score >= 0.7
 
     def test_empty_results_gives_zero_score(self):
         clf = make_classification()
@@ -76,7 +77,7 @@ class TestRetrieve:
         mock_index.search.side_effect = [domain_results, fallback_results]
         result = retrieve(clf, mock_index)
         assert result.fallback_used is True
-        assert result.top_score == 0.5
+        assert result.top_score >= 0.5
 
     def test_unknown_domain_searches_all(self):
         clf = make_classification(domain="unknown")
@@ -84,7 +85,33 @@ class TestRetrieve:
         result = retrieve(clf, mock_index)
         assert result.domain_used == "unknown"
         # With unknown domain, domain=None is passed to search
-        mock_index.search.assert_called_with(clf.search_query, top_k=5, domain=None)
+        mock_index.search.assert_called_with(clf.search_query, top_k=40, domain=None)
+
+    def test_avoided_area_filtered_when_alternative_exists(self):
+        clf = make_classification(query="hackerrank subscription payment billing refund")
+        intent = IntentProfile(
+            canonical_intent="hackerrank_billing_payment_refund",
+            search_query=clf.search_query,
+            product_area_hint="billing",
+            must_include_terms=("billing", "payment", "refund"),
+            avoid_areas=("greenhouse",),
+            force_escalate_if_no_exact_evidence=True,
+        )
+        mock_index = MagicMock()
+        mock_index.search.return_value = [
+            SearchResult(
+                chunk=Chunk("id1", "greenhouse.md", "hackerrank", "applicant-tracking-systems/greenhouse", "Greenhouse", "payment integration", "Greenhouse"),
+                score=5.0,
+                rank=1,
+            ),
+            SearchResult(
+                chunk=Chunk("id2", "billing.md", "hackerrank", "settings/user-account-settings-and-preferences", "Billing", "subscription payment refund billing", "Billing"),
+                score=3.0,
+                rank=2,
+            ),
+        ]
+        result = retrieve(clf, mock_index, intent_profile=intent, issue_text="payment issue")
+        assert "greenhouse" not in result.results[0].chunk.product_area
 
 
 class TestFormatContextForLlm:

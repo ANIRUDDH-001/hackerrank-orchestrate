@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from agent.answerability import ESCALATION_RESPONSE
+from agent.intent import DEFAULT_PROFILE, IntentProfile
 from agent.retriever import RetrievalResult
 
 URL_RE = re.compile(r"https?://[^\s)]+")
@@ -21,6 +23,8 @@ def validate_grounded_response(
     product_area: str,
     retrieval: RetrievalResult,
     min_score: float,
+    intent_profile: IntentProfile = DEFAULT_PROFILE,
+    issue_text: str = "",
 ) -> ValidationResult:
     """Validate that a reply is grounded in retrieved context."""
     if not response_text.strip():
@@ -31,6 +35,9 @@ def validate_grounded_response(
 
     if not retrieval.results:
         return ValidationResult(False, "No retrieved evidence was available for the response.")
+
+    if response_text.strip() == ESCALATION_RESPONSE:
+        return ValidationResult(True, "Safe escalation response does not require grounding validation.")
 
     if retrieval.top_score < min_score:
         return ValidationResult(
@@ -59,8 +66,63 @@ def validate_grounded_response(
             "Response introduced unsupported phone number(s).",
         )
 
+    relevance = _validate_intent_relevance(
+        response_text=response_text,
+        product_area=product_area,
+        intent_profile=intent_profile,
+        issue_text=issue_text,
+    )
+    if not relevance.is_valid:
+        return relevance
+
     return ValidationResult(True, "Response passed grounding validation.")
 
 
 def _normalize_phone(value: str) -> str:
     return re.sub(r"\D", "", value)
+
+
+def _validate_intent_relevance(
+    *,
+    response_text: str,
+    product_area: str,
+    intent_profile: IntentProfile,
+    issue_text: str,
+) -> ValidationResult:
+    response = response_text.lower()
+    area = product_area.lower()
+    issue = issue_text.lower()
+
+    artifacts = (
+        "release notes",
+        "greenhouse",
+        "google calendar",
+        "sports",
+        "chart",
+        "public link",
+        "test health",
+        "📄",
+        "\\ ",
+    )
+    for artifact in artifacts:
+        if artifact in response and artifact not in issue:
+            return ValidationResult(False, f"Response contains unrelated artifact: {artifact}.")
+
+    if intent_profile is DEFAULT_PROFILE or not intent_profile.has_constraints:
+        return ValidationResult(True, "No intent-specific response validation applied.")
+
+    for avoided in intent_profile.avoid_areas:
+        avoided_l = avoided.lower()
+        if avoided_l in response and avoided_l not in issue:
+            return ValidationResult(False, f"Response contains avoided area for intent: {avoided}.")
+        if avoided_l in area and avoided_l not in issue:
+            return ValidationResult(False, f"Product area conflicts with intent: {avoided}.")
+
+    terms = intent_profile.response_terms or intent_profile.must_include_terms
+    if terms and not any(term.lower() in response for term in terms):
+        return ValidationResult(
+            False,
+            "Response does not contain required intent term(s): " + ", ".join(terms),
+        )
+
+    return ValidationResult(True, "Response matches intent relevance checks.")

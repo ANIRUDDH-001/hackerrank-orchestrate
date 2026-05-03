@@ -39,6 +39,7 @@ ESC_PLATFORM_OUTAGE = "platform_outage"
 ESC_LOW_INFO = "insufficient_information"
 ESC_UNKNOWN_DOMAIN = "unknown_domain_with_low_confidence"
 ESC_LOW_RETRIEVAL = "insufficient_corpus_coverage"
+ESC_OUTCOME_INTERVENTION = "unsupported_outcome_intervention"
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -107,6 +108,11 @@ CANNED_RESPONSES: dict[str, str] = {
         "accurately. To avoid providing incorrect information, this ticket has been escalated "
         "to a human support agent who can research and respond properly."
     ),
+    ESC_OUTCOME_INTERVENTION: (
+        "Requests to change assessment scores, override recruiter decisions, or influence a "
+        "hiring outcome cannot be handled through an automated support reply. This ticket has "
+        "been escalated to a human support agent for appropriate review."
+    ),
 }
 
 # Patterns indicating platform-wide outage — always escalate
@@ -167,6 +173,22 @@ def _is_pleasantry(issue_text: str) -> bool:
         return False  # Longer text probably has a real question too
     return any(text_lower.startswith(p) or text_lower == p for p in PLEASANTRY_PATTERNS)
 
+
+def _is_outcome_intervention_request(issue_text: str) -> bool:
+    text = issue_text.lower()
+    return any(
+        pattern in text
+        for pattern in (
+            "increase my score",
+            "change my score",
+            "review my answers",
+            "move me to the next round",
+            "tell the company",
+            "recruiter rejected me",
+        )
+    )
+
+
 def route_ticket(
     classification: ClassificationResult,
     issue_text: str,
@@ -177,6 +199,16 @@ def route_ticket(
     flags = set(classification.risk_flags)
     domain = classification.domain
     confidence = classification.confidence
+
+    if domain == "hackerrank" and _is_outcome_intervention_request(issue_text):
+        logger.info("ESCALATE: unsupported assessment or hiring outcome intervention")
+        return RouterResult(
+            decision=ESCALATE,
+            reason="Ticket asks support to alter an assessment score or hiring outcome.",
+            escalation_type=ESC_OUTCOME_INTERVENTION,
+            skip_retrieval=True,
+            canned_response=CANNED_RESPONSES[ESC_OUTCOME_INTERVENTION],
+        )
 
     # ── RULE 1: Malicious / adversarial input ────────────────────────────────
     if "malicious_input" in flags:

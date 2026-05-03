@@ -4,7 +4,9 @@ import logging
 import os
 from dataclasses import dataclass
 
+from agent.answerability import ESCALATION_RESPONSE, AnswerabilityResult, assess_answerability
 from agent.classifier import ClassificationResult, classify_ticket
+from agent.intent import DEFAULT_PROFILE, IntentProfile, normalize_ticket_intent
 from agent.responder import ResponderResult, generate_response
 from agent.retriever import RetrievalResult, retrieve
 from agent.router import ESCALATE, REPLY, RouterResult, route_ticket
@@ -59,6 +61,12 @@ def process_ticket(ticket: TicketInput, index: CorpusIndex) -> TicketOutput:
         logger.error("Classifier failed: %s", exc)
         return _make_error_output(ticket, str(exc))
 
+    intent_profile = normalize_ticket_intent(
+        classification,
+        issue=ticket.issue,
+        subject=ticket.subject,
+    )
+
     router_result_l1: RouterResult = route_ticket(
         classification=classification,
         issue_text=ticket.issue,
@@ -85,7 +93,12 @@ def process_ticket(ticket: TicketInput, index: CorpusIndex) -> TicketOutput:
         )
 
     try:
-        retrieval: RetrievalResult = retrieve(classification=classification, index=index)
+        retrieval: RetrievalResult = retrieve(
+            classification=classification,
+            index=index,
+            intent_profile=intent_profile,
+            issue_text=ticket.issue,
+        )
     except Exception as exc:  # noqa: BLE001
         logger.error("Retriever failed: %s", exc)
         return _make_error_output(ticket, str(exc))
@@ -115,11 +128,27 @@ def process_ticket(ticket: TicketInput, index: CorpusIndex) -> TicketOutput:
             ),
         )
 
+    answerability = assess_answerability(
+        intent_profile=intent_profile,
+        retrieval=retrieval,
+        issue_text=ticket.issue,
+    )
+    if not answerability.is_answerable:
+        logger.warning("Escalating after answerability failure: %s", answerability.reason)
+        return _make_answerability_output(
+            ticket=ticket,
+            classification=classification,
+            retrieval=retrieval,
+            intent_profile=intent_profile,
+            answerability=answerability,
+        )
+
     try:
         responder_result: ResponderResult = generate_response(
             classification=classification,
             retrieval=retrieval,
             issue=ticket.issue,
+            intent_profile=intent_profile,
         )
     except Exception as exc:  # noqa: BLE001
         logger.error("Responder failed: %s", exc)
@@ -135,6 +164,8 @@ def process_ticket(ticket: TicketInput, index: CorpusIndex) -> TicketOutput:
         product_area=product_area,
         retrieval=retrieval,
         min_score=RESPONSE_VALIDATION_THRESHOLD,
+        intent_profile=intent_profile,
+        issue_text=ticket.issue,
     )
     if not validation.is_valid:
         logger.warning("Escalating after response validation failure: %s", validation.reason)
@@ -234,8 +265,17 @@ def _build_justification(
     classification: ClassificationResult,
     retrieval: RetrievalResult | None,
     responder: ResponderResult | None,
+    intent_profile: IntentProfile = DEFAULT_PROFILE,
+    extra_reason: str = "",
 ) -> str:
     parts = [router_result.reason]
+    if intent_profile is not DEFAULT_PROFILE and intent_profile.canonical_intent != "general_support":
+        parts.append(
+            f"Canonical intent: {intent_profile.canonical_intent} | "
+            f"Normalized query: '{intent_profile.search_query}'"
+        )
+    if extra_reason:
+        parts.append(extra_reason)
     parts.append(
         f"Domain: {classification.domain} | Type: {classification.request_type} | "
         f"Language: {classification.detected_language_name}"
@@ -262,6 +302,40 @@ def _build_justification(
         parts.append(responder.justification)
 
     return " | ".join(parts)
+
+
+def _make_answerability_output(
+    *,
+    ticket: TicketInput,
+    classification: ClassificationResult,
+    retrieval: RetrievalResult,
+    intent_profile: IntentProfile,
+    answerability: AnswerabilityResult,
+) -> TicketOutput:
+    router_result = RouterResult(
+        decision=ESCALATE,
+        reason="Retrieved support evidence was not specific enough to answer safely.",
+        escalation_type="insufficient_intent_specific_evidence",
+        skip_retrieval=False,
+        canned_response=ESCALATION_RESPONSE,
+    )
+    return TicketOutput(
+        issue=ticket.issue,
+        subject=ticket.subject,
+        company=ticket.company,
+        response=ESCALATION_RESPONSE,
+        product_area=_resolve_product_area(classification=classification, retrieval=retrieval, responder=None),
+        status=ESCALATE,
+        request_type=classification.request_type,
+        justification=_build_justification(
+            router_result=router_result,
+            classification=classification,
+            retrieval=retrieval,
+            responder=None,
+            intent_profile=intent_profile,
+            extra_reason=f"Answerability rejected evidence: {answerability.reason}",
+        ),
+    )
 
 
 def _make_error_output(ticket: TicketInput, error_msg: str) -> TicketOutput:

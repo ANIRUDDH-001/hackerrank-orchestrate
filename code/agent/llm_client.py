@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from importlib.util import find_spec
 from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,7 @@ def is_live_llm_available(provider: ProviderMode | None = None) -> bool:
     if provider == "offline":
         return False
     if provider == "groq":
-        return bool(os.environ.get("GROQ_API_KEY"))
+        return bool(os.environ.get("GROQ_API_KEY")) and find_spec("groq") is not None
     return False
 
 

@@ -5,6 +5,7 @@ import logging
 import re
 from dataclasses import dataclass
 
+from agent.intent import DEFAULT_PROFILE, IntentProfile
 from agent.llm_service import LLMCallConfig, execute_llm_call
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ def generate_response(
     classification,
     retrieval,
     issue: str,
+    intent_profile: IntentProfile = DEFAULT_PROFILE,
     *,
     model: str | None = None,
     max_tokens: int = 1024,
@@ -105,7 +107,7 @@ Generate your response JSON now."""
                 raise
             logger.warning("Falling back to offline response generation after live failure: %s", exc)
 
-    return _generate_response_offline(classification, retrieval, issue)
+    return _generate_response_offline(classification, retrieval, issue, intent_profile)
 
 
 def _result_from_raw_text(raw_text: str, classification, retrieval) -> ResponderResult:
@@ -148,6 +150,9 @@ def _result_from_raw_text(raw_text: str, classification, retrieval) -> Responder
 
 def _strip_markdown(text: str) -> str:
     """Clean up markdown syntax and metadata for a plain-text response."""
+    text = text.replace("📄", "")
+    text = text.replace("\\", "")
+
     # 1 & 2: Bold and Italic markers
     text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
     text = re.sub(r"__(.*?)__", r"\1", text)
@@ -171,13 +176,19 @@ def _strip_markdown(text: str) -> str:
 
         # 5: Collapse multiple spaces
         clean_line = re.sub(r" +", " ", clean_line)
+        clean_line = clean_line.strip(" -")
 
         lines.append(clean_line)
 
     return " ".join(lines).strip()
 
 
-def _generate_response_offline(classification, retrieval, issue: str) -> ResponderResult:
+def _generate_response_offline(
+    classification,
+    retrieval,
+    issue: str,
+    intent_profile: IntentProfile = DEFAULT_PROFILE,
+) -> ResponderResult:
     """Deterministic grounded response generator used in offline mode."""
     if not retrieval.results:
         return ResponderResult(
@@ -197,6 +208,7 @@ def _generate_response_offline(classification, retrieval, issue: str) -> Respond
         issue=issue,
         chunk_text=top_result.chunk.text,
         language=classification.language,
+        intent_profile=intent_profile,
     )
     evidence_sentences = [_strip_markdown(s) for s in evidence_sentences]
     response = " ".join(evidence_sentences).strip()
@@ -218,21 +230,36 @@ def _generate_response_offline(classification, retrieval, issue: str) -> Respond
     )
 
 
-def _select_relevant_sentences(issue: str, chunk_text: str, language: str) -> list[str]:
+def _select_relevant_sentences(
+    issue: str,
+    chunk_text: str,
+    language: str,
+    intent_profile: IntentProfile = DEFAULT_PROFILE,
+) -> list[str]:
     issue_tokens = {
         token
         for token in re.findall(r"[a-zA-Z0-9']+", issue.lower())
         if len(token) > 2
     }
+    intent_terms = {
+        token
+        for term in (intent_profile.response_terms or intent_profile.must_include_terms)
+        for token in re.findall(r"[a-zA-Z0-9']+", term.lower())
+        if len(token) > 2
+    }
     sentences = [
         segment.strip(" -")
         for segment in re.split(r"(?:\n+|(?<=[.!?])\s+)", chunk_text)
-        if segment.strip()
+        if segment.strip() and not _looks_like_navigation(segment)
     ]
     ranked: list[tuple[int, str]] = []
     for sentence in sentences:
         sentence_tokens = set(re.findall(r"[a-zA-Z0-9']+", sentence.lower()))
         overlap = len(issue_tokens & sentence_tokens)
+        intent_overlap = len(intent_terms & sentence_tokens)
+        if intent_terms and intent_overlap == 0:
+            overlap -= 2
+        overlap += intent_overlap * 3
         ranked.append((overlap, sentence))
 
     ranked.sort(key=lambda item: item[0], reverse=True)
@@ -252,3 +279,21 @@ def _select_relevant_sentences(issue: str, chunk_text: str, language: str) -> li
         if total_words >= word_budget:
             break
     return combined
+
+
+def _looks_like_navigation(text: str) -> bool:
+    stripped = text.strip()
+    lowered = stripped.lower()
+    if not stripped:
+        return True
+    if "last updated:" in lowered or lowered == "related articles":
+        return True
+    if lowered.startswith(("what aws regions", "how do i get access", "where do i find")):
+        return True
+    if stripped.count("|") >= 3:
+        return True
+    if len(stripped.split()) <= 4 and stripped.istitle():
+        return True
+    if stripped.startswith(("📄", "http://", "https://")):
+        return True
+    return False
