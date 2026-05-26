@@ -10,6 +10,152 @@ This repo contains a terminal-based support triage agent that works across three
 
 Read [problem_statement.md](./problem_statement.md) for the challenge contract and [evalutation_criteria.md](./evalutation_criteria.md) for the scoring rubric.
 
+## System Architecture
+
+### 1. Use Case Diagram
+```mermaid
+flowchart LR
+    User([User])
+    HumanAgent([Human Support Agent])
+    
+    subgraph System[Support Triage Agent]
+        Submit[Submit Ticket]
+        Classify[Classify & Parse Intent]
+        RouteL1[L1 Routing]
+        Retrieve[Retrieve Documentation]
+        RouteL2[L2 Routing / Answerability]
+        Reply[Generate Automated Reply]
+    end
+    
+    User --> Submit
+    Submit --> Classify
+    Classify --> RouteL1
+    RouteL1 -- Escalate --> HumanAgent
+    RouteL1 -- Proceed --> Retrieve
+    Retrieve --> RouteL2
+    RouteL2 -- Escalate --> HumanAgent
+    RouteL2 -- Proceed --> Reply
+    Reply --> User
+```
+
+### 2. High-Level Architecture
+```mermaid
+flowchart TD
+    Input[support_issues.csv] --> Main[main.py Orchestrator]
+    
+    subgraph Corpus[Corpus Module]
+        Loader[Document Loader]
+        Chunker[Text Chunker]
+        Index[BM25 Index]
+        Loader --> Chunker --> Index
+    end
+    
+    subgraph Agent[Agent Module]
+        Classifier[Classifier]
+        Router[Router]
+        Retriever[Retriever]
+        Responder[Responder]
+    end
+    
+    Main --> Corpus
+    Main --> Agent
+    Agent --> Output[output.csv]
+```
+
+### 3. Pipeline Data Flow (Low-Level Orchestration)
+```mermaid
+sequenceDiagram
+    participant Main as pipeline.process_ticket
+    participant Classifier as agent.classifier
+    participant Intent as agent.intent
+    participant Router as agent.router
+    participant Retriever as agent.retriever
+    participant Answer as agent.answerability
+    participant Responder as agent.responder
+    participant Valid as agent.validator
+
+    Main->>Classifier: classify_ticket()
+    Classifier-->>Main: ClassificationResult
+    Main->>Intent: normalize_ticket_intent()
+    Intent-->>Main: Updated ClassificationResult
+    Main->>Router: route_ticket(retrieval_attempted=False)
+    alt Escalate Immediately
+        Router-->>Main: ESCALATE (e.g., malicious)
+    else Proceed
+        Main->>Retriever: retrieve(query, domain)
+        Retriever-->>Main: Top 3 Chunks
+        Main->>Router: route_ticket(retrieval_attempted=True)
+        Main->>Answer: assess_answerability()
+        alt Not Answerable
+            Answer-->>Main: False (ESCALATE)
+        else Answerable
+            Main->>Responder: generate_response()
+            Responder-->>Main: Draft Reply
+            Main->>Valid: validate_grounded_response()
+            Valid-->>Main: Verified Reply
+        end
+    end
+```
+
+### 4. Corpus & Indexing System (Low-Level)
+```mermaid
+flowchart TD
+    subgraph Data[data/ Directory]
+        MD[Markdown Files]
+    end
+    
+    subgraph loader.py
+        Frontmatter[python-frontmatter]
+        RegexClean[Regex Markdown Stripper]
+    end
+    
+    subgraph chunker.py
+        GreedySplit[Greedy Split on newline]
+        TokenCount[~300 Word Chunks]
+        Overlap[~50 Word Overlap]
+    end
+    
+    subgraph index.py
+        BM25[BM25Okapi Index]
+        Cache[.pkl disk cache]
+    end
+    
+    MD --> Frontmatter
+    Frontmatter --> RegexClean
+    RegexClean --> GreedySplit
+    GreedySplit --> TokenCount
+    TokenCount --> Overlap
+    Overlap --> BM25
+    BM25 --> Cache
+```
+
+### 5. LLM Integration & APIs (Low-Level)
+```mermaid
+flowchart LR
+    Client[agent.llm_client]
+    Service[agent.llm_service]
+    
+    subgraph LiveMode[Live LLM Execution]
+        GroqAPI[Groq API via Python SDK]
+        Model1[openai/gpt-oss-120b]
+        Model2[llama-3.3-70b-versatile]
+        Model3[qwen/qwen3-32b]
+        
+        GroqAPI --> Model1
+        Model1 -- Fallback --> Model2
+        Model2 -- Fallback --> Model3
+    end
+    
+    subgraph OfflineMode[Offline Fallback]
+        RegexMatch[Regex / Keyword Matching]
+        SentRank[Sentence Overlap Ranking]
+    end
+    
+    Client --> Service
+    Service -- SENTINEL_LLM_PROVIDER=groq --> LiveMode
+    Service -- SENTINEL_LLM_PROVIDER=offline --> OfflineMode
+```
+
 ## Repository Layout
 
 ```text
